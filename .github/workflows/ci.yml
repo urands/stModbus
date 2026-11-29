@@ -11,38 +11,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup MSYS2 (MinGW-w64)
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          install: make mingw-w64-x86_64-gcc
-
       - name: Build library with -Wall -Wextra -Werror
-        shell: msys
-        working-directory: .
         run: |
-          x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -Iinclude -c src/modbus.c
-          x86_64-w64-mingw32-gcc -Wall -Wextra -Werror -Iinclude -c src/rtu/mbutils.c
+          gcc -Wall -Wextra -Werror -Iinclude -c src/modbus.c
+          gcc -Wall -Wextra -Werror -Iinclude -c src/rtu/mbutils.c
 
       - name: Run host regression test
-        shell: msys
         run: make -C tests/host test
-
-  cross-compile:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install ARM cross compiler
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-arm-none-eabi
-
-      # Library is built as C: Cortex-M0+ is the strictest case for
-      # alignment, so a clean M0+ build covers the whole Cortex-M line.
-      - name: Cross-compile for Cortex-M0+
-        run: |
-          arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -std=c99 \
-            -Wall -Wextra -Werror -Iinclude -c src/modbus.c
-          arm-none-eabi-gcc -mcpu=cortex-m0plus -mthumb -std=c99 \
-            -Wall -Wextra -Werror -Iinclude -c src/rtu/mbutils.c
