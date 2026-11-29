@@ -102,4 +102,16 @@ uint16_t mbus_crc16(const uint16_t crc16, const uint8_t byte) {
   return (aucCRCLo[index] << 8) | ((crc16 >> 8) ^ aucCRCHi[index]);
 }
 
+/*
+ * usModbusCRC16(pucFrame, usLen)
+ * Whole-frame CRC-16/MODBUS; wire order is low byte first.
+ */
+uint16_t usModbusCRC16(uint8_t *pucFrame, uint16_t usLen) {
+  uint16_t crc = 0xFFFF;
+  while (usLen-- > 0) {
+    crc = mbus_crc16(crc, *pucFrame++);
+  }
+  return crc;
+}
+
 __attribute__((weak)) uint32_t mbus_tickcount() { return 0; }

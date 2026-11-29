@@ -61,8 +61,7 @@ extern "C" {
 #error "Count modbus context must be more then 0"
 #endif
 
-/*  Typedef definition */
-#include <stdint.h>
+ /*  Typedef definition */
 
 typedef enum { MBUS_OK = 0, MBUS_ERROR = -1 } mbus_status_t;
 
@@ -104,8 +103,7 @@ typedef enum {
   MBUS_STATE_CRC_LO,
   MBUS_STATE_CRC_HI,
   MBUS_STATE_FINISH,
-  MBUS_STATE_RESPONSE
-
+  MBUS_STATE_RESPONSE,
 } Modbus_StateType;
 
 typedef enum MBUS_RESPONSE {
@@ -212,6 +210,7 @@ typedef struct __stmodbus_context_t {
   Modbus_StateType state;
   uint16_t crc16;
   uint32_t timer;
+  uint8_t user_error;
 #if STMODBUS_COUNT_FUNC > 0
   _stmodbus_bind_func func[STMODBUS_COUNT_FUNC];
 #endif
@@ -257,8 +256,6 @@ mbus_status_t mbus_response(mbus_t mb_context, Modbus_ResponseType response);
 
 mbus_status_t mbus_flush(const mbus_t context);
 
-uint16_t mbus_hal_crc16(mbus_t mb_context, uint8_t byte);
-
 uint16_t mbus_crc16(const uint16_t crc16, const uint8_t byte);
 
 uint16_t mbus_error(Modbus_ResponseType error);
@@ -273,8 +270,6 @@ int mbus_proto_address( Modbus_ConnectFuncType func, int *r);
  * return: none
  */
 mbus_status_t mbus_poll(mbus_t mb_context, uint8_t byte);
-
-mbus_status_t mbus_send(_stmodbus_context_t *ctx);
 
 mbus_status_t mbus_send_error(mbus_t mb_context, Modbus_ResponseType response);
 

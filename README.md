@@ -102,6 +102,26 @@ int mbus_send(const mbus_t context,const uint8_t* data, const uint16_t size){
 	/* Just ptr on any external object, you can get it by context */
 	mb_config.device = (void*) 0;
 
+	/* These buffers are required: sendbuf holds the response the library
+	 * builds before calling your send(), recvbuf holds the data field of
+	 * the last received frame. Without them every response silently fails.
+	 * Declare the buffers as global/static objects with adequate size. */
+	uint8_t myModbusSendBuffer[260];
+	uint8_t *pmodbusSendBuffer;
+	pmodbusSendBuffer = &myModbusSendBuffer[0];
+	mb_config.sendbuf = pmodbusSendBuffer;
+	mb_config.sendbuf_sz = sizeof(myModbusSendBuffer);
+
+	uint8_t myModbusReceiveBuffer[260];
+	uint8_t *pmodbusReceiveBuffer;
+	pmodbusReceiveBuffer = &myModbusReceiveBuffer[0];
+	mb_config.recvbuf = pmodbusReceiveBuffer;
+	mb_config.recvbuf_sz = sizeof(myModbusReceiveBuffer);
+
+	/* Number of available coils (addresses 1..N) and discrete inputs (10001..N) */
+	mb_config.coils = 8;
+	mb_config.discrete = 8;
+
 	/* This that function for sending some data (use sendbuf for buf) */
 	mb_config.send = &mbus_send;
 
