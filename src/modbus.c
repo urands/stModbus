@@ -52,6 +52,11 @@ static _stmodbus_context_t *g_active_ctx = 0;
  */
 mbus_t mbus_open(Modbus_Conf_t *pconf) {
   mbus_t context;
+  /* Buffers are used by the protocol path: validate them up front.
+   * sendbuf: 4-byte exception + 2 CRC; recvbuf: value of a single write. */
+  if ((pconf == 0) || (pconf->sendbuf == 0) || (pconf->recvbuf == 0) ||
+      (pconf->sendbuf_sz < 6) || (pconf->recvbuf_sz < 2))
+    return (mbus_t)MBUS_ERROR;
   for (context = 0; context < STMODBUS_COUNT_CONTEXT; context++) {
     if (g_mbusContext[context].open == 0) {
       break;
@@ -346,6 +351,11 @@ mbus_status_t mbus_poll(mbus_t mb_context, uint8_t byte) {
       mbus_flush(mb_context);
       return MBUS_ERROR;
     }
+    /* The data field must fit into the receive buffer */
+    if (byte > ctx->conf.recvbuf_sz) {
+      mbus_flush(mb_context);
+      return MBUS_ERROR;
+    }
     ctx->state = MBUS_STATE_DATA;
     ctx->header.size = byte;
     ctx->header.rsize = byte;
@@ -402,8 +412,10 @@ mbus_status_t mbus_poll(mbus_t mb_context, uint8_t byte) {
       return MBUS_ERROR;
     }
 
-    // TODO: Add broadcast messages
-    if (ctx->header.devaddr == ctx->conf.devaddr) {
+    if ((ctx->header.devaddr == ctx->conf.devaddr) ||
+        (ctx->header.devaddr == 0)) {
+      /* devaddr 0 is a broadcast request: execute it, but no response
+       * is sent (mbus_send_data suppresses it) */
       ctx->state = MBUS_STATE_RESPONSE;
       if (mbus_poll_response(mb_context) == MBUS_OK) {
         mbus_flush(mb_context);
@@ -440,6 +452,9 @@ mbus_status_t mbus_send_data(mbus_t mb_context, uint16_t size) {
   uint16_t crc32 = 0xFFFF;
   const _stmodbus_context_t *ctx = &g_mbusContext[mb_context];
   uint8_t *pbuf = ctx->conf.sendbuf;
+  /* broadcast requests are executed but not answered */
+  if (ctx->header.devaddr == 0)
+    return MBUS_OK;
   if (ctx->conf.send == 0 || pbuf == 0 || ctx->conf.sendbuf_sz < (size + 2))
     return MBUS_ERROR;
   for (int i = 0; i < size; i++) {
