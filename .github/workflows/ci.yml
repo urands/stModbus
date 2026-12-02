@@ -16,5 +16,16 @@ jobs:
           gcc -Wall -Wextra -Werror -Iinclude -c src/modbus.c
           gcc -Wall -Wextra -Werror -Iinclude -c src/rtu/mbutils.c
 
+      # On ubuntu, make test builds and runs the test under ASan/UBSan
       - name: Run host regression test
         run: make -C tests/host test
+
+  host-test-clang:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build library with clang -Wall -Wextra -Werror
+        run: |
+          clang -Wall -Wextra -Werror -Iinclude -c src/modbus.c
+          clang -Wall -Wextra -Werror -Iinclude -c src/rtu/mbutils.c

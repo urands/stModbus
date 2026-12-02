@@ -237,6 +237,33 @@ int main(void) {
     feed(fr, 8);
     no_response("bad CRC -> no response");
   }
+  printf("broadcast and frame limits:\n");
+  {
+    g_out[0] = 0;
+    feed_frame((uint8_t[]){0x00, 0x06, 0x00, 0x00, 0x12, 0x34}, 6);
+    no_response("broadcast WRITE_REG(6) addr 0 -> executed, no response");
+    check(g_out[0] == 0x1234, "broadcast WRITE_REG(6) register updated");
+  }
+  {
+    g_coils = 0;
+    feed_frame((uint8_t[]){0x00, 0x0F, 0x00, 0x00, 0x00, 0x08, 0x01, 0x81}, 8);
+    no_response("broadcast WRITE_COILS(15) addr 0 -> executed, no response");
+    check(g_coils == 0x81, "broadcast WRITE_COILS(15) coils updated");
+  }
+  {
+    g_out[0] = 0;
+    /* num = 33, declared data field 66 bytes > recvbuf_sz (64):
+     * the count is self-consistent, only the buffer bound must stop it */
+    uint8_t pdu[7 + 66];
+    memset(pdu, 0, sizeof(pdu));
+    pdu[0] = 0x01; pdu[1] = 0x10;
+    pdu[2] = 0x00; pdu[3] = 0x00; /* address 40001 */
+    pdu[4] = 0x00; pdu[5] = 33;   /* quantity */
+    pdu[6] = 66;                  /* byte count */
+    feed_frame(pdu, (int)sizeof(pdu));
+    no_response("WRITE_REGS data field > recvbuf_sz rejected, no OOB write");
+    check(g_out[0] == 0, "rejected frame did not touch the register");
+  }
   {
     feed_frame((uint8_t[]){0x01, 0x03, 0xFF, 0x00, 0x00, 0x04}, 6);
     pdu_ok("OOB holding address -> exception 02",
