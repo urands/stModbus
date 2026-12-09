@@ -41,8 +41,8 @@ extern "C" {
 #endif
 
 #if (STMODBUS_USE_CRITICAL_SECTIONS == 0)
-#define stmbEnterCriticalSection
-#define stmbLeaveCriticalSection
+#define stmbEnterCriticalSection()
+#define stmbLeaveCriticalSection()
 #else
 
 #ifndef stmbEnterCriticalSection

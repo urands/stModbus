@@ -45,6 +45,13 @@ _stmodbus_context_t g_mbusContext[STMODBUS_COUNT_CONTEXT];
  * through mbus_error() */
 static _stmodbus_context_t *g_active_ctx = 0;
 
+/* Public entry points must not index g_mbusContext[] out of bounds or touch
+ * a closed context: an invalid index is rejected, not dereferenced. */
+static int mbus_ctx_valid(mbus_t mb_context) {
+  return (mb_context >= 0) && (mb_context < STMODBUS_COUNT_CONTEXT) &&
+         g_mbusContext[mb_context].open;
+}
+
 /*
  * function mbus_open()
  * open new modbus context for new port
@@ -75,6 +82,8 @@ mbus_t mbus_open(Modbus_Conf_t *pconf) {
 }
 
 mbus_status_t mbus_flush(const mbus_t context) {
+  if (!mbus_ctx_valid(context))
+    return MBUS_ERROR;
   _stmodbus_context_t *ctx = &g_mbusContext[context];
   ctx->crc16 = 0xFFFF;
   ctx->state = MBUS_STATE_IDLE;
@@ -101,11 +110,15 @@ uint16_t mbus_error(Modbus_ResponseType error) {
  * return: none
  */
 void mbus_close(mbus_t mb_context) {
+  if ((mb_context < 0) || (mb_context >= STMODBUS_COUNT_CONTEXT))
+    return;
   g_mbusContext[mb_context].open = 0;
 }
 
 mbus_status_t mbus_poll_response(mbus_t mb_context) {
   stmbCallBackFunc func = 0;
+  if (!mbus_ctx_valid(mb_context))
+    return MBUS_ERROR;
   _stmodbus_context_t *ctx = &g_mbusContext[mb_context];
   int read = 1;
 
@@ -128,7 +141,7 @@ mbus_status_t mbus_poll_response(mbus_t mb_context) {
     }
     break;
   case MBUS_FUNC_WRITE_COILS:
-    if ((ctx->header.num == 0) || (ctx->header.num > 1984)) {
+    if ((ctx->header.num == 0) || (ctx->header.num > 1968)) {
       return mbus_response(mb_context, MBUS_RESPONSE_ILLEGAL_DATA_VALUE);
     }
     if (ctx->header.addr + ctx->header.num > ctx->conf.coils) {
@@ -137,11 +150,26 @@ mbus_status_t mbus_poll_response(mbus_t mb_context) {
     break;
   case MBUS_FUNC_READ_REGS:
   case MBUS_FUNC_READ_INPUT_REGS:
-  case MBUS_FUNC_WRITE_REGS:
     if ((ctx->header.num == 0) || (ctx->header.num > 125)) {
       return mbus_response(mb_context, MBUS_RESPONSE_ILLEGAL_DATA_VALUE);
     }
     break;
+  case MBUS_FUNC_WRITE_REGS:
+    if ((ctx->header.num == 0) || (ctx->header.num > 123)) {
+      return mbus_response(mb_context, MBUS_RESPONSE_ILLEGAL_DATA_VALUE);
+    }
+    break;
+  case MBUS_FUNC_WRITE_COIL: {
+    /* FC5: the value field must be 0x0000 (OFF) or 0xFF00 (ON) */
+    uint16_t v = ((uint16_t)ctx->conf.recvbuf[1] << 8) | ctx->conf.recvbuf[0];
+    if ((v != 0x0000) && (v != 0xFF00)) {
+      return mbus_response(mb_context, MBUS_RESPONSE_ILLEGAL_DATA_VALUE);
+    }
+    if (ctx->header.addr + 1 > ctx->conf.coils) {
+      return mbus_response(mb_context, MBUS_RESPONSE_ILLEGAL_DATA_ADDRESS);
+    }
+    break;
+  }
   default:
     break;
   }
@@ -155,7 +183,15 @@ mbus_status_t mbus_poll_response(mbus_t mb_context) {
   }
 #endif
   if (func != 0) {
-    return func(mb_context);
+    /* a custom handler reports errors through mbus_error(): it needs the
+     * active context, like the built-in read path */
+    ctx->user_error = MBUS_RESPONSE_OK;
+    g_active_ctx = ctx;
+    mbus_status_t st = func(mb_context);
+    g_active_ctx = 0;
+    if (ctx->user_error != MBUS_RESPONSE_OK)
+      return mbus_send_error(mb_context, (Modbus_ResponseType)ctx->user_error);
+    return st;
   }
 
   int la = mbus_proto_address((Modbus_ConnectFuncType)ctx->header.func, &read);
@@ -259,8 +295,11 @@ mbus_status_t mbus_poll_response(mbus_t mb_context) {
  */
 mbus_status_t mbus_poll(mbus_t mb_context, uint8_t byte) {
   // State machine
+  if (!mbus_ctx_valid(mb_context))
+    return MBUS_ERROR;
   _stmodbus_context_t *ctx = &g_mbusContext[mb_context];
 
+  stmbEnterCriticalSection();
   if (mbus_tickcount() - ctx->timer > STMODBUS_CHAR_TIMEOUT) {
     mbus_flush(mb_context);
   }
@@ -343,17 +382,20 @@ mbus_status_t mbus_poll(mbus_t mb_context, uint8_t byte) {
     if ((ctx->header.func == MBUS_FUNC_WRITE_REGS) &&
         (ctx->header.num > 0) && (byte != (uint8_t)(ctx->header.num * 2))) {
       mbus_flush(mb_context);
+      stmbLeaveCriticalSection();
       return MBUS_ERROR;
     }
     if ((ctx->header.func == MBUS_FUNC_WRITE_COILS) &&
         (ctx->header.num > 0) &&
         (byte != ((ctx->header.num + 7) >> 3))) {
       mbus_flush(mb_context);
+      stmbLeaveCriticalSection();
       return MBUS_ERROR;
     }
     /* The data field must fit into the receive buffer */
     if (byte > ctx->conf.recvbuf_sz) {
       mbus_flush(mb_context);
+      stmbLeaveCriticalSection();
       return MBUS_ERROR;
     }
     ctx->state = MBUS_STATE_DATA;
@@ -397,6 +439,7 @@ mbus_status_t mbus_poll(mbus_t mb_context, uint8_t byte) {
     break;
   // We can't processing any more before callback not returned
   case MBUS_STATE_RESPONSE:
+    stmbLeaveCriticalSection();
     return MBUS_ERROR;
   default:
     mbus_flush(mb_context);
@@ -405,31 +448,39 @@ mbus_status_t mbus_poll(mbus_t mb_context, uint8_t byte) {
 
   ctx->crc16 = mbus_crc16(ctx->crc16, byte);
 
+  /* Decide under the critical section whether this frame is ours to answer;
+   * the (potentially slow) response is built after leaving it, so user
+   * callbacks never run inside a critical section. */
+  int do_response = 0;
   if (ctx->state == MBUS_STATE_FINISH) {
-    // CRC error
     if (ctx->crc16 != 0) {
       mbus_flush(mb_context);
-      return MBUS_ERROR;
-    }
-
-    if ((ctx->header.devaddr == ctx->conf.devaddr) ||
-        (ctx->header.devaddr == 0)) {
+    } else if ((ctx->header.devaddr == ctx->conf.devaddr) ||
+               (ctx->header.devaddr == 0)) {
       /* devaddr 0 is a broadcast request: execute it, but no response
        * is sent (mbus_send_data suppresses it) */
       ctx->state = MBUS_STATE_RESPONSE;
-      if (mbus_poll_response(mb_context) == MBUS_OK) {
-        mbus_flush(mb_context);
-        return MBUS_OK;
-      }
+      do_response = 1;
+    } else {
       mbus_flush(mb_context);
-      return MBUS_ERROR;
+    }
+  }
+  stmbLeaveCriticalSection();
+
+  if (do_response) {
+    if (mbus_poll_response(mb_context) == MBUS_OK) {
+      mbus_flush(mb_context);
+      return MBUS_OK;
     }
     mbus_flush(mb_context);
+    return MBUS_ERROR;
   }
   return MBUS_OK;
 }
 
 mbus_context_t mbus_device(mbus_t mb_context) {
+  if (!mbus_ctx_valid(mb_context))
+    return 0;
   return (mbus_context_t)&g_mbusContext[mb_context];
 }
 
@@ -440,6 +491,8 @@ mbus_context_t mbus_context(mbus_t mb_context) {
 }
 
 mbus_status_t mbus_send_error(mbus_t mb_context, Modbus_ResponseType response) {
+  if (!mbus_ctx_valid(mb_context))
+    return MBUS_ERROR;
   _stmodbus_context_t *ctx = &g_mbusContext[mb_context];
   ctx->conf.sendbuf[0] = ctx->header.devaddr;
   ctx->conf.sendbuf[1] = ctx->header.func | 0x80;
@@ -450,6 +503,8 @@ mbus_status_t mbus_send_error(mbus_t mb_context, Modbus_ResponseType response) {
 mbus_status_t mbus_send_data(mbus_t mb_context, uint16_t size) {
   // if size > ( conf.send_sz-2) error
   uint16_t crc32 = 0xFFFF;
+  if (!mbus_ctx_valid(mb_context))
+    return MBUS_ERROR;
   const _stmodbus_context_t *ctx = &g_mbusContext[mb_context];
   uint8_t *pbuf = ctx->conf.sendbuf;
   /* broadcast requests are executed but not answered */
@@ -471,6 +526,8 @@ mbus_status_t mbus_send_data(mbus_t mb_context, uint16_t size) {
 mbus_status_t mbus_connect(const mbus_t mb_context, stmbCallBackFunc func,
                            Modbus_ConnectFuncType type) {
 #if STMODBUS_COUNT_FUNC > 0
+  if (!mbus_ctx_valid(mb_context))
+    return MBUS_ERROR;
   _stmodbus_context_t *ctx = &g_mbusContext[mb_context];
   for (int i = 0; i < STMODBUS_COUNT_FUNC; i++) {
     if ((ctx->func[i].code == 0)) {

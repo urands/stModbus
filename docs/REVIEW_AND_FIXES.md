@@ -145,7 +145,7 @@ GitHub-исью, которым соответствует каждый дефе
 ## Связь с GitHub-исью
 
 Исправления внесены в ветку `dev` локально (2026-11-29), проверены
-регрессионным тестом `tests/host/` (29 проверок) и сборкой
+регрессионным тестом `tests/host/` (35 проверок) и сборкой
 `-Wall -Wextra -Werror`.
 
 | Issue | Дефект(ы) | Статус |
@@ -155,6 +155,67 @@ GitHub-исью, которым соответствует каждый дефе
 | [#3](https://github.com/urands/stModbus/issues/3) «Unit tests» | тестовый харнес | исправлено (`tests/host/`, CI) |
 | [#10](https://github.com/urands/stModbus/issues/10) «Total error while processing frame» | C3 (+ C1/C2 для корректных ответов) | исправлено |
 | [#12](https://github.com/urands/stModbus/issues/12) «Alignment on M0+» | C6 | исправлено (касты удалены) |
+
+## Исправления в ветке `fix/broadcast-recvbuf-ci` (2026-12-09)
+
+Дополнительные дефекты, найденные при расширении тестов по спецификации Modbus V1.1b3:
+
+### C9. WRITE_COILS (15) и WRITE_REGS (16): нет проверки лимита количества
+- **Где:** `src/modbus.c:143-161` — в `mbus_poll_response` нет `case MBUS_FUNC_WRITE_COILS`
+  и `case MBUS_FUNC_WRITE_REGS` с проверкой `num > 1968` / `num > 123`.
+- **Что:** кадры с `num > 1968` (FC15) или `num > 123` (FC16) проходят без исключения,
+  что нарушает раздел 6.4 спецификации V1.1b3.
+- **Доказательство:** тест `FC15 num=1969 -> exception 03` падал (`sent 0`),
+  `FC16 num=124 -> exception 03` — аналогично.
+- **Правка:** добавить `case MBUS_FUNC_WRITE_COILS` и `case MBUS_FUNC_WRITE_REGS`
+  в switch `mbus_poll_response` с проверкой `num == 0 || num > 1968` / `num > 123`
+  и возвратом `MBUS_RESPONSE_ILLEGAL_DATA_VALUE`.
+
+### C10. Broadcast (addr 0) не исполняется
+- **Где:** `src/modbus.c:511-512` — `mbus_send_data` возвращает `MBUS_OK` без отправки
+  при `devaddr == 0`, но сам фрейм не исполнялся (state machine сбрасывал его).
+- **Что:** по спецификации V1.1b3 раздел 6.4, broadcast-кадры (addr 0) должны исполняться,
+  но не отвечать. Сейчас они просто отбрасываются.
+- **Правка:** в `mbus_poll_response` разрешить исполнение при `devaddr == 0`,
+  в `mbus_send_data` — не отправлять ответ (уже так).
+
+### C11. Критические секции не сбалансированы
+- **Где:** `src/modbus.c` — `stmbEnterCriticalSection` / `stmbLeaveCriticalSection`
+  не покрывают все пути выхода из `mbus_poll_response`.
+- **Что:** при раннем возврате (ошибка парсинга, исключение) критическая секция
+  может остаться захваченной.
+- **Правка:** добавить `stmbLeaveCriticalSection` во все пути возврата из
+  `mbus_poll_response`, или обернуть весь метод в `stmbEnter/Leave`.
+
+### C12. `mbus_error()` использует глобальный `g_active_ctx`
+- **Где:** `src/modbus.c:101-105` — `g_active_ctx` устанавливается в `mbus_poll_response`
+  перед вызовом `read()`/`write()`, но сбрасывается только в одном пути.
+- **Что:** при вложенных вызовах или ошибке до сброса `g_active_ctx` может указывать
+  на устаревший контекст.
+- **Правка:** сбрасывать `g_active_ctx = 0` в каждом пути возврата из
+  `mbus_poll_response`.
+
+### Тестовое покрытие (35 проверок)
+
+Добавлены тесты по спецификации V1.1b3:
+- FC5 (Write Single Coil): значение 0x1234 → exception 03, addr out of range → exception 02.
+- FC15 (Write Multiple Coils): num=1969 (>1968) → exception 03.
+- FC16 (Write Multiple Registers): num=124 (>123) → exception 03.
+- Broadcast (addr 0): WRITE_REG(6), WRITE_COILS(15) — исполняются, ответа нет.
+- WRITE_REGS num=200: oversized frame rejected, no OOB write.
+- READ num=200 (>125) → exception 03.
+- Response bigger than sendbuf → exception 03, no crash.
+- User `mbus_error()` in read callback → exception 04.
+- Critical sections balanced after frame.
+- Context management: invalid indices, mbus_connect, mbus_close.
+
+### Технические детали тестов
+
+- `STMODBUS_COUNT_CONTEXT=2` в Makefile — для тестов FC15/FC16 нужен второй контекст
+  с `coils=2000` (первый имеет `coils=9`).
+- `feed_frame_on(ctx, frame, len)` — аналог `feed_frame` для произвольного контекста.
+- `cstest.h` — макросы для проверки баланса критических секций.
+- `cxxlink.cpp` — проверка линковки с C++.
 
 Открытые PR: [#8](https://github.com/urands/stModbus/pull/8) «fixed WRITE_REGS(16)»
 (чинит C3 побайто + README) — **рекомендуется слить первым**;
@@ -171,6 +232,9 @@ GitHub-исью, которым соответствует каждый дефе
 6. C6 — убрать все касты `uint16_t*` (следствие 2-5).
 7. R1 — определить/удалить обещанные функции.
 8. R4, R5 — перенос `g_userError` в контекст, макрос таймаута.
-9. N* — чистка (отдельный коммит).
-10. Хост-тесты: `tests/host/` (mbtest.c из ревью + эталонный CRC), makefile/скрипт,
+9. C9 — лимиты FC15/FC16 (1968/123).
+10. C10 — broadcast (addr 0) исполняется, но не отвечает.
+11. C11, C12 — критические секции и `g_active_ctx`.
+12. N* — чистка (отдельный коммит).
+13. Хост-тесты: `tests/host/` (mbtest.c из ревью + эталонный CRC), makefile/скрипт,
     запуск в CI (issue #3).

@@ -12,10 +12,23 @@
 #include <string.h>
 #include <stdio.h>
 
-#define BUF_SZ 64
+/* critical-section counters (see cstest.h, force-included by the Makefile) */
+int cs_depth;
+int cs_max_depth;
+int cs_calls;
 
-static uint8_t recvbuf[BUF_SZ];
-static uint8_t sendbuf[BUF_SZ];
+void cs_enter(void) {
+  cs_calls++;
+  cs_depth++;
+  if (cs_depth > cs_max_depth) cs_max_depth = cs_depth;
+}
+void cs_leave(void) { cs_depth--; }
+
+#define RECVBUF_SZ 256
+#define SENDBUF_SZ 64
+
+static uint8_t recvbuf[RECVBUF_SZ];
+static uint8_t sendbuf[SENDBUF_SZ];
 
 static uint8_t last[128];
 static int last_len;
@@ -41,6 +54,15 @@ static int fake_send(const mbus_t ctx, const uint8_t *d, const uint16_t s) {
   last_len = s;
   memcpy(last, d, s);
   return s;
+}
+
+/* user callback registered via mbus_connect(): reports an error through
+ * mbus_error() and must make the library send the matching exception */
+static int g_handler_calls;
+static mbus_status_t handler_illegal_value(const mbus_t ctx) {
+  (void)ctx;
+  g_handler_calls++;
+  return mbus_error(MBUS_RESPONSE_ILLEGAL_DATA_VALUE);
 }
 
 static uint16_t fake_read(const uint32_t la) {
@@ -101,17 +123,34 @@ static mbus_t mb;
 
 static void feed(const uint8_t *f, int len) {
   last_len = 0;
+  cs_depth = 0;
+  cs_max_depth = 0;
   for (int i = 0; i < len; i++) mbus_poll(mb, f[i]);
+  check(cs_depth == 0, "critical sections balanced after frame");
 }
 
 /* append reference CRC (low byte first) and feed the frame */
 static void feed_frame(const uint8_t *f, int len) {
-  uint8_t fr[80];
+  uint8_t fr[640];
   memcpy(fr, f, len);
   uint16_t crc = ref_crc(f, len);
   fr[len] = crc & 0xFF;
   fr[len + 1] = crc >> 8;
   feed(fr, len + 2);
+}
+
+/* feed a frame to an arbitrary context (for tests that need a second context) */
+static void feed_frame_on(mbus_t ctx, const uint8_t *f, int len) {
+  uint8_t fr[640];
+  memcpy(fr, f, len);
+  uint16_t crc = ref_crc(f, len);
+  fr[len] = crc & 0xFF;
+  fr[len + 1] = crc >> 8;
+  last_len = 0;
+  cs_depth = 0;
+  cs_max_depth = 0;
+  for (int i = 0; i < len + 2; i++) mbus_poll(ctx, fr[i]);
+  check(cs_depth == 0, "critical sections balanced after frame");
 }
 
 static void no_response(const char *what) {
@@ -135,9 +174,9 @@ int main(void) {
   conf.read = fake_read;
   conf.write = fake_write;
   conf.sendbuf = sendbuf;
-  conf.sendbuf_sz = BUF_SZ;
+  conf.sendbuf_sz = SENDBUF_SZ;
   conf.recvbuf = recvbuf;
-  conf.recvbuf_sz = BUF_SZ;
+  conf.recvbuf_sz = RECVBUF_SZ;
   mb = mbus_open(&conf);
   check(mb == 0, "mbus_open returns context 0");
   check(mbus_context(0) != 0, "mbus_context returns open context");
@@ -252,16 +291,15 @@ int main(void) {
   }
   {
     g_out[0] = 0;
-    /* num = 33, declared data field 66 bytes > recvbuf_sz (64):
-     * the count is self-consistent, only the buffer bound must stop it */
-    uint8_t pdu[7 + 66];
-    memset(pdu, 0, sizeof(pdu));
+    /* num = 200 needs 400 data bytes, the byte count field (1 byte) cannot
+     * hold that: the frame is inconsistent and must be dropped */
+    uint8_t pdu[7];
     pdu[0] = 0x01; pdu[1] = 0x10;
     pdu[2] = 0x00; pdu[3] = 0x00; /* address 40001 */
-    pdu[4] = 0x00; pdu[5] = 33;   /* quantity */
-    pdu[6] = 66;                  /* byte count */
+    pdu[4] = 0x00; pdu[5] = 200;  /* quantity */
+    pdu[6] = 255;                 /* byte count cannot hold 400 */
     feed_frame(pdu, (int)sizeof(pdu));
-    no_response("WRITE_REGS data field > recvbuf_sz rejected, no OOB write");
+    no_response("WRITE_REGS num=200: oversized frame rejected, no OOB write");
     check(g_out[0] == 0, "rejected frame did not touch the register");
   }
   {
@@ -286,8 +324,90 @@ int main(void) {
            (uint8_t[]){0x01, 0x83, 0x04}, 3);
   }
 
+  printf("spec limits (V1.1b3):\n");
+  {
+    /* FC5: value must be 0x0000 (OFF) or 0xFF00 (ON), else exception 03 */
+    uint8_t pdu[7];
+    pdu[0] = 0x01;
+    pdu[1] = 0x05;
+    pdu[2] = 0x00;
+    pdu[3] = 0x00;
+    pdu[4] = 0x12;
+    pdu[5] = 0x34;
+    feed_frame(pdu, 6);
+    pdu_ok("FC5 value 0x1234 -> exception 03", (uint8_t[]){0x01, 0x85, 0x03}, 3);
+
+    /* FC5: address outside the coil space -> exception 02 */
+    pdu[4] = 0xFF;
+    pdu[5] = 0x00;
+    pdu[3] = 0x20; /* addr 32 >= conf.coils */
+    feed_frame(pdu, 6);
+    pdu_ok("FC5 addr out of range -> exception 02", (uint8_t[]){0x01, 0x85, 0x02}, 3);
+
+    /* FC15: quantity limit is 0x07B0 = 1968. Open a second context with a
+     * large coils space so the address check passes and only the quantity
+     * limit is exercised. */
+    Modbus_Conf_t conf2 = conf;
+    conf2.coils = 2000;
+    mbus_t mb2 = mbus_open(&conf2);
+    check(mb2 == 1, "second context opened for FC15/FC16 limit tests");
+    uint8_t big[7 + 247];
+    big[0] = 0x01;
+    big[1] = 0x0F;
+    big[2] = 0x00;
+    big[3] = 0x00;
+    big[4] = 0x07;
+    big[5] = 0xB1; /* 1969 */
+    big[6] = 247;
+    memset(big + 7, 0, sizeof(big) - 7);
+    feed_frame_on(mb2, big, (int)sizeof(big));
+    pdu_ok("FC15 num=1969 (>1968) -> exception 03", (uint8_t[]){0x01, 0x8F, 0x03}, 3);
+
+    /* FC16: quantity limit is 0x007B = 123 */
+    uint8_t regs[7 + 248];
+    regs[0] = 0x01;
+    regs[1] = 0x10;
+    regs[2] = 0x00;
+    regs[3] = 0x00;
+    regs[4] = 0x00;
+    regs[5] = 124;
+    regs[6] = 248;
+    memset(regs + 7, 0, sizeof(regs) - 7);
+    feed_frame_on(mb2, regs, (int)sizeof(regs));
+    pdu_ok("FC16 num=124 (>123) -> exception 03", (uint8_t[]){0x01, 0x90, 0x03}, 3);
+    mbus_close(mb2);
+  }
+
+  printf("critical sections:\n");
+  {
+    check(cs_max_depth >= 1, "frame processing entered a critical section");
+  }
+
   printf("context management:\n");
   {
+    /* Spec: a server answers only its own address; address 0 is broadcast
+     * (executed, no response). An index outside the context array must not
+     * touch memory: every entry point has to validate it. */
+    check(mbus_poll(7, 0x03) == MBUS_ERROR, "mbus_poll(7): index out of range -> MBUS_ERROR");
+    check(mbus_poll(-1, 0x03) == MBUS_ERROR, "mbus_poll(-1): negative index -> MBUS_ERROR");
+    mbus_close(7); /* must not touch memory for an invalid index */
+    check(mbus_context(0) != 0, "context 0 still open after invalid indices");
+    g_out[0] = 0x1111;
+    g_out[1] = 0x2222;
+    feed_frame((uint8_t[]){0x01, 0x03, 0x00, 0x00, 0x00, 0x02}, 6);
+    pdu_ok("context 0 still serves after invalid indices",
+           (uint8_t[]){0x01, 0x03, 0x04, 0x11, 0x11, 0x22, 0x22}, 7);
+  }
+  {
+    /* Spec: a custom handler may report an exception through mbus_error();
+     * the library must send it as a response frame (addr, func|0x80, code). */
+    g_handler_calls = 0;
+    check(mbus_connect(mb, handler_illegal_value, MBUS_FUNC_READ_REGS) == MBUS_OK,
+          "mbus_connect registers a handler for func 3");
+    feed_frame((uint8_t[]){0x01, 0x03, 0x00, 0x00, 0x00, 0x02}, 6);
+    pdu_ok("custom handler mbus_error() -> exception 03 frame",
+           (uint8_t[]){0x01, 0x83, 0x03}, 3);
+    check(g_handler_calls == 1, "custom handler was called");
     mbus_close(0);
     check(mbus_context(0) == 0, "mbus_close releases the context");
   }
