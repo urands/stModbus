@@ -32,7 +32,7 @@
 #ifndef _STMODBUS_CONF_H_
 #define _STMODBUS_CONF_H_
 
-#ifdef _cplusplus
+#ifdef __cplusplus
 extern "C" {
 #endif
 
@@ -43,14 +43,20 @@ extern "C" {
 // <q>  Use Modbus-ASCII
 #define STMODBUS_USE_ASCII 0
 // <q>  Use critical sections (recommended)
+#ifndef STMODBUS_USE_CRITICAL_SECTIONS
 #define STMODBUS_USE_CRITICAL_SECTIONS 0
+#endif
 // <o> Count modbus context
 // <i> Don't set a lot of count for memory saving
+#ifndef STMODBUS_COUNT_CONTEXT
 #define STMODBUS_COUNT_CONTEXT 1
+#endif
 
 // <o> Count modbus func
 // <i> Don't set a lot of count for memory saving
+#ifndef STMODBUS_COUNT_FUNC
 #define STMODBUS_COUNT_FUNC 0
+#endif
 
 // <o> Count modbus coils (discrete output)
 // <i> Don't set a lot of count for memory saving
@@ -72,7 +78,7 @@ extern "C" {
 
 #include "mbutils.h"
 
-#ifdef _cplusplus
+#ifdef __cplusplus
 }
 #endif
 
