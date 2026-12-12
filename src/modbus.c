@@ -485,7 +485,7 @@ mbus_context_t mbus_device(mbus_t mb_context) {
 }
 
 mbus_context_t mbus_context(mbus_t mb_context) {
-  if (g_mbusContext[mb_context].open)
+  if (mbus_ctx_valid(mb_context))
     return (mbus_context_t)&g_mbusContext[mb_context];
   return 0;
 }

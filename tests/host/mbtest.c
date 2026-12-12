@@ -313,6 +313,21 @@ int main(void) {
            (uint8_t[]){0x01, 0x83, 0x03}, 3);
   }
   {
+    /* num = 0 is an illegal data value for every read function */
+    feed_frame((uint8_t[]){0x01, 0x01, 0x00, 0x00, 0x00, 0x00}, 6);
+    pdu_ok("READ_COILS(1) num=0 -> exception 03",
+           (uint8_t[]){0x01, 0x81, 0x03}, 3);
+    feed_frame((uint8_t[]){0x01, 0x02, 0x00, 0x00, 0x00, 0x00}, 6);
+    pdu_ok("READ_DISCRETE(2) num=0 -> exception 03",
+           (uint8_t[]){0x01, 0x82, 0x03}, 3);
+    feed_frame((uint8_t[]){0x01, 0x03, 0x00, 0x00, 0x00, 0x00}, 6);
+    pdu_ok("READ_REGS(3) num=0 -> exception 03",
+           (uint8_t[]){0x01, 0x83, 0x03}, 3);
+    feed_frame((uint8_t[]){0x01, 0x04, 0x00, 0x00, 0x00, 0x00}, 6);
+    pdu_ok("READ_INPUT_REGS(4) num=0 -> exception 03",
+           (uint8_t[]){0x01, 0x84, 0x03}, 3);
+  }
+  {
     /* num=60 would need 125 response bytes, sendbuf is 64 -> no overflow */
     feed_frame((uint8_t[]){0x01, 0x03, 0x00, 0x00, 0x00, 60}, 6);
     pdu_ok("response bigger than sendbuf -> exception 03, no crash",
@@ -391,6 +406,8 @@ int main(void) {
     check(mbus_poll(7, 0x03) == MBUS_ERROR, "mbus_poll(7): index out of range -> MBUS_ERROR");
     check(mbus_poll(-1, 0x03) == MBUS_ERROR, "mbus_poll(-1): negative index -> MBUS_ERROR");
     mbus_close(7); /* must not touch memory for an invalid index */
+    check(mbus_context(7) == 0, "mbus_context(7): index out of range -> NULL");
+    check(mbus_context(-1) == 0, "mbus_context(-1): negative index -> NULL");
     check(mbus_context(0) != 0, "context 0 still open after invalid indices");
     g_out[0] = 0x1111;
     g_out[1] = 0x2222;
